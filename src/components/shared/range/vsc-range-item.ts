@@ -382,7 +382,7 @@ export class VscRangeItem extends VscBaseRange {
         .charging-icon {
           --mdc-icon-size: inherit;
           position: relative;
-          animation: fill-color 4s steps(5) infinite;
+          animation: fill-color 1s steps(15) infinite;
           color: var(--range-bar-color);
           transform: rotate(90deg) !important;
           margin-bottom: 0 !important;
