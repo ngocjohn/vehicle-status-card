@@ -9,7 +9,7 @@ import 'leaflet-providers/leaflet-providers.js';
 import mapstyle from 'leaflet/dist/leaflet.css';
 import { css, CSSResultGroup, html, nothing, PropertyValues, TemplateResult, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { setWorkerUrl } from 'maplibre-gl';
+import { GPUInitializationError, setWorkerUrl } from 'maplibre-gl';
 import maplibreStyle from 'maplibre-gl/dist/maplibre-gl.css';
 
 import { COMPONENT } from '../constants/const';
@@ -71,6 +71,7 @@ export class MiniMapBox extends BaseElement {
   @state() private _addressReady = false;
   @state() private _locateIconVisible = false;
   @state() private _mapInitialized = false;
+  @state() private _mapUnavailable = false;
 
   private resizeObserver?: ResizeObserver;
   private _address: Partial<Address> | null = null;
@@ -142,6 +143,8 @@ export class MiniMapBox extends BaseElement {
         this._addressReady = false;
         this._address = null;
         this._mapInitialized = false;
+        this._mapUnavailable = false;
+        this.map?.remove();
         this.map = null;
         this.marker = null;
       }
@@ -176,7 +179,7 @@ export class MiniMapBox extends BaseElement {
 
   protected shouldUpdate(changedProperties: PropertyValues): boolean {
     super.shouldUpdate(changedProperties);
-    if (changedProperties.has('_hass') && changedProperties.get('_hass') !== undefined && this.map && this.mapData) {
+    if (changedProperties.has('_hass') && changedProperties.get('_hass') !== undefined && this.mapData) {
       const { lat, lon } = this.mapData;
       const stateObj = this._hass.states[this.mapConfig.device_tracker!];
       if (stateObj) {
@@ -188,9 +191,11 @@ export class MiniMapBox extends BaseElement {
           this._address = null;
           this.mapData.lat = latitude;
           this.mapData.lon = longitude;
-          this.latLon = this._getTargetLatLng(this.map);
-          this.marker?.setLatLng([latitude, longitude]);
-          this.map.setView(this.latLon, this.zoom);
+          if (this.map) {
+            this.latLon = this._getTargetLatLng(this.map);
+            this.marker?.setLatLng([latitude, longitude]);
+            this.map.setView(this.latLon, this.zoom);
+          }
           this._getAddress();
         }
       }
@@ -242,9 +247,22 @@ export class MiniMapBox extends BaseElement {
     const mapContainer = this.shadowRoot?.getElementById('map') as HTMLElement;
     if (!mapContainer) return;
 
-    this.map = L.map(mapContainer, mapOptions).setView([lat, lon]);
-    // Add tile layer to map
-    this._addMaplibreLayer(this.map);
+    const map = L.map(mapContainer, mapOptions).setView([lat, lon]);
+    const layer = maplibreGL({ style: 'https://tiles.openfreemap.org/styles/positron' });
+    try {
+      layer.addTo(map);
+    } catch (error) {
+      // Leaflet registers move/zoom handlers before onAdd. Remove the entire
+      // map, skipping the adapter's onRemove if there is no GL map to dispose.
+      if (!layer.getMaplibreMap()) {
+        layer.onRemove = () => layer;
+      }
+      map.remove();
+      if (!(error instanceof GPUInitializationError)) throw error;
+      this._mapUnavailable = true;
+      return;
+    }
+    this.map = map;
     this.latLon = this._getTargetLatLng(this.map);
 
     if (interactionDisabled) {
@@ -332,13 +350,6 @@ export class MiniMapBox extends BaseElement {
     this._userLocationActive = true;
   };
 
-  private _addMaplibreLayer(map: L.Map): void {
-    console.log('Adding Maplibre layer to map...');
-    maplibreGL({
-      style: 'https://tiles.openfreemap.org/styles/positron',
-    }).addTo(map);
-  }
-
   private _createMarker(map: L.Map): L.Marker {
     const { lat, lon } = this.mapData!;
     const customIcon = L.divIcon({
@@ -386,13 +397,25 @@ export class MiniMapBox extends BaseElement {
     return html`
       <div class="map-wrapper" ?safari=${isSafari}>
         <div id="overlay-container">
-          <div class="control-button">
-            ${this._renderLocateButton()}
-            <ha-icon icon="mdi:compass" @click=${this.resetMap} .hidden=${this._locateIconVisible}></ha-icon>
-          </div>
+          ${this._mapUnavailable
+            ? this._renderMapFallback()
+            : html`<div class="control-button">
+                ${this._renderLocateButton()}
+                <ha-icon icon="mdi:compass" @click=${this.resetMap} .hidden=${this._locateIconVisible}></ha-icon>
+              </div>`}
           ${this._renderAddress()}
         </div>
-        <div id="map"></div>
+        <div id="map" ?hidden=${this._mapUnavailable}></div>
+      </div>
+    `;
+  }
+
+  private _renderMapFallback(): TemplateResult {
+    return html`
+      <div class="map-wrapper">
+        ${this.mapPopup
+          ? html`<ha-button size="small" @click=${this._toggleDialog}>Open map</ha-button>`
+          : html`<span>Mini-map unavailable</span>`}
       </div>
     `;
   }
